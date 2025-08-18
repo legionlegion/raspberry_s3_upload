@@ -130,8 +130,30 @@ def get_audio_settings(p: pyaudio.PyAudio) -> tuple[int, int, int, int | None]:
 
     return sample_rate, channels, chunk_size, device_index
 
+def cleanup_pyaudio(p: pyaudio.PyAudio):
+    """Safely cleanup PyAudio instance and reset audio devices"""
+    try:
+        log_message("Cleaning up PyAudio instance...")
+        p.terminate()
+        log_message("PyAudio cleanup completed")
+    except Exception as e:
+        log_message(f"[WARN] PyAudio cleanup error: {e}")
+
+def reset_audio_devices():
+    """Reset audio devices to clear any stuck states"""
+    try:
+        log_message("Resetting audio devices...")
+        # Force close any existing PyAudio instances
+        import subprocess
+        subprocess.run(["pkill", "-f", "python.*pyaudio"], capture_output=True)
+        time.sleep(1)  # Give time for cleanup
+        log_message("Audio devices reset completed")
+    except Exception as e:
+        log_message(f"[WARN] Audio device reset error: {e}")
+
 def record_audio(duration: int, output_filename: str, sample_rate: int, channels: int, chunk_size: int, device_index: int, p: pyaudio) -> bool:
     """Record audio for specified duration and save as WAV file"""
+    stream = None
     try:
         # Create temp recordings directory
         os.makedirs(DIR_TEMP_RECORDINGS, exist_ok=True)
@@ -168,16 +190,21 @@ def record_audio(duration: int, output_filename: str, sample_rate: int, channels
                     # Log and continue to avoid bailing out on transient overflows
                     log_message(f"[WARN] stream.read issue (continuing): {e}")
         
-        # Stop and close the stream
-        stream.stop_stream()
-        stream.close()
-
         log_message(f"Recording completed: {output_filename}")
         return True
         
     except Exception as e:
         log_message(f"[ERROR] Recording failed: {e}")
         return False
+    finally:
+        # Always cleanup stream properly
+        if stream is not None:
+            try:
+                stream.stop_stream()
+                stream.close()
+                log_message("Audio stream properly closed")
+            except Exception as e:
+                log_message(f"[WARN] Stream cleanup error: {e}")
 
 def upload_to_s3(client: "S3Client", config: Config, file_path: str, file_name: str):
     """Upload WAV file to S3"""
@@ -233,6 +260,9 @@ def main():
     """Main function - runs continuously during recording hours"""
     log_message("Pi Audio Recorder started!")
     
+    # Reset audio devices on startup to clear any stuck states from previous runs
+    reset_audio_devices()
+    
     config = get_config()
         
     client: S3Client = boto3.client(
@@ -252,43 +282,53 @@ def main():
     log_message(f"Recording hours: {RECORDING_HOURS[0]}:00 - {RECORDING_HOURS[1]}:00")
     log_message(f"Recording duration per session: {RECORDING_DURATION} seconds")
     
-    while True:
-        try:
-            if is_recording_time():
-                log_message("Starting recording session...")
-                record_and_upload_session(config, client, p)
-                
-            else:
-                # Outside recording hours
-                log_message("Outside recording hours, sleeping...")
+    try:
+        while True:
+            try:
+                if is_recording_time():
+                    log_message("Starting recording session...")
+                    record_and_upload_session(config, client, p)
+                    
+                else:
+                    # Outside recording hours
+                    log_message("Outside recording hours, sleeping...")
+                    time.sleep(60)  # Wait before retrying
+                    
+            except KeyboardInterrupt:
+                log_message("Recording stopped by user")
+                break
+            except Exception as e:
+                log_message(f"[ERROR] Unexpected error: {e}")
                 time.sleep(60)  # Wait before retrying
-                
-        except KeyboardInterrupt:
-            log_message("Recording stopped by user")
-            break
-        except Exception as e:
-            log_message(f"[ERROR] Unexpected error: {e}")
-            time.sleep(60)  # Wait before retrying
     
     # Graceful shutdown
-    try:
-        for file_name in os.listdir("temp_recordings"):
-            log_message(f"Adding un-uploaded file: {file_name}")
-            file_path = os.path.join(DIR_TEMP_RECORDINGS, file_name)
-            if os.path.isfile(file_path):
-                upload_queue.put((file_path, file_name))
-
-        log_message("Waiting for pending uploads to finish...")
-        upload_queue.join()
-        # Signal uploader thread to exit
-        upload_queue.put(None)
-        if uploader_thread is not None:
-            uploader_thread.join(timeout=5)
     finally:
         try:
-            p.terminate()
-        except Exception:
-            pass
+            log_message("Starting graceful shutdown...")
+            
+            # Upload any remaining files in temp_recordings
+            temp_dir = os.path.join(DIR_SCRIPT, "..", "temp_recordings")
+            if os.path.exists(temp_dir):
+                for file_name in os.listdir(temp_dir):
+                    if file_name.endswith('.wav'):
+                        log_message(f"Adding un-uploaded file: {file_name}")
+                        file_path = os.path.join(temp_dir, file_name)
+                        if os.path.isfile(file_path):
+                            upload_queue.put((file_path, file_name))
+
+            log_message("Waiting for pending uploads to finish...")
+            upload_queue.join()
+            # Signal uploader thread to exit
+            upload_queue.put(None)
+            if uploader_thread is not None:
+                uploader_thread.join(timeout=5)
+                
+        except Exception as e:
+            log_message(f"[ERROR] Shutdown error: {e}")
+        finally:
+            # Always cleanup PyAudio
+            cleanup_pyaudio(p)
+            log_message("Shutdown completed")
 
 if __name__ == "__main__":
     main() 
