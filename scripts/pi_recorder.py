@@ -191,28 +191,14 @@ def reset_audio_devices():
         subprocess.run(["pkill", "-f", "python.*pyaudio"], capture_output=True)
         time.sleep(1)  # Give time for cleanup
         
-        # Reset USB audio devices (more thorough approach)
+        # More gentle approach - don't remove USB audio driver completely
         try:
-            # Unload and reload USB audio modules
-            subprocess.run(["sudo", "modprobe", "-r", "snd-usb-audio"], capture_output=True)
+            # Just reload ALSA configuration instead of removing modules
+            subprocess.run(["sudo", "alsactl", "restore"], capture_output=True)
             time.sleep(2)
-            subprocess.run(["sudo", "modprobe", "snd-usb-audio"], capture_output=True)
-            time.sleep(2)
-            log_message("USB audio modules reloaded")
+            log_message("ALSA configuration restored")
         except Exception as e:
-            log_message(f"[WARN] USB module reload failed: {e}")
-        
-        # # Alternative: Reset specific USB device if known
-        # try:
-        #     # Find USB audio devices
-        #     result = subprocess.run(["lsusb"], capture_output=True, text=True)
-        #     if "Yeti" in result.stdout or "Blue" in result.stdout:
-        #         log_message("USB microphone detected, attempting device reset...")
-        #         # Reset USB device (requires udev rules or specific device path)
-        #         subprocess.run(["sudo", "usbreset"], capture_output=True)
-        #         time.sleep(3)
-        # except Exception as e:
-        #     log_message(f"[WARN] USB device reset failed: {e}")
+            log_message(f"[WARN] ALSA restore failed: {e}")
         
         log_message("Audio devices reset completed")
         
@@ -320,6 +306,12 @@ def record_and_upload_session(config: Config, client: "S3Client", p: pyaudio.PyA
     filename = f"recording_{timestamp}.wav"
     
     sample_rate, channels, chunk_size, device_index = get_audio_settings(p)
+    
+    # Check if device is available before attempting to record
+    if device_index is None:
+        log_message("No audio input device available, skipping recording session")
+        return
+    
     log_message(
         f"Microphone config: rate={sample_rate}Hz, channels={channels}, chunk={chunk_size}, device={device_index}"
     )
@@ -364,11 +356,11 @@ def main():
                 record_and_upload_session(config, client, p)
                 
             except Exception as e:
-                log_message("[ERROR] Unexpected error")
+                log_message(f"[ERROR] Unexpected error: {e}")
+                time.sleep(10)  # Simple delay after any error
                 
-            except KeyboardInterrupt:
-                log_message("Recording stopped by user")
-                break
+    except KeyboardInterrupt:
+        log_message("Recording stopped by user")
             
     # Graceful shutdown
     finally:
