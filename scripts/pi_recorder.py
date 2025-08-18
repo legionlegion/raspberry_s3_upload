@@ -20,7 +20,8 @@ if TYPE_CHECKING:
     from mypy_boto3_s3 import S3Client
 
 # Configuration
-RECORDING_HOURS = (0, 23)  # 9 AM to 6 PM
+# RECORDING_HOURS = ("09:00", "18:00")  # 9 AM to 6 PM with minute precision
+RECORDING_HOURS = ("00:00", "23:59")  # 24-hour format with minutes
 RECORDING_DURATION = 3600  # seconds
 
 # Default audio settings (can be overridden by environment or device defaults)
@@ -81,12 +82,38 @@ def get_config() -> Config:
 def is_recording_time() -> bool:
     """Check if current time is within recording hours"""
     now = datetime.now().time()
-    start_hour = min(max(RECORDING_HOURS[0], 0), 23)
-    end_hour   = min(max(RECORDING_HOURS[1], 0), 23)
-    start_time = dt_time(start_hour, 0)
-    end_time   = dt_time(end_hour, 0)
+    
+    # Parse start and end times from hh:mm format
+    start_hour, start_minute = map(int, RECORDING_HOURS[0].split(':'))
+    end_hour, end_minute = map(int, RECORDING_HOURS[1].split(':'))
+    
+    start_time = dt_time(start_hour, start_minute)
+    end_time = dt_time(end_hour, end_minute)
     
     return start_time <= now <= end_time
+
+def calculate_remaining_duration() -> int:
+    """Calculate optimal recording duration based on time remaining until end of recording hours"""
+    now = datetime.now()
+    
+    # Parse end time from hh:mm format
+    end_hour, end_minute = map(int, RECORDING_HOURS[1].split(':'))
+    end_time = now.replace(hour=end_hour, minute=end_minute, second=0, microsecond=0)
+    
+    # If we're past the end time today, return 0 (no recording)
+    if now >= end_time:
+        return 0
+    
+    # Calculate seconds remaining until end time
+    time_remaining = (end_time - now).total_seconds()
+    
+    # Use the smaller of: remaining time or default recording duration
+    remaining_duration = min(int(time_remaining), RECORDING_DURATION)
+    
+    log_message(f"Time remaining until end of recording hours: {time_remaining:.0f}s")
+    log_message(f"Optimal recording duration: {remaining_duration}s")
+    
+    return remaining_duration
 
 def _int_from_env(name: str, default: int) -> int:
     try:
@@ -129,15 +156,6 @@ def get_audio_settings(p: pyaudio.PyAudio) -> tuple[int, int, int, int | None]:
     chunk_size = _int_from_env("AUDIO_CHUNK_SIZE", DEFAULT_CHUNK_SIZE)
 
     return sample_rate, channels, chunk_size, device_index
-
-def cleanup_pyaudio(p: pyaudio.PyAudio):
-    """Safely cleanup PyAudio instance and reset audio devices"""
-    try:
-        log_message("Cleaning up PyAudio instance...")
-        p.terminate()
-        log_message("PyAudio cleanup completed")
-    except Exception as e:
-        log_message(f"[WARN] PyAudio cleanup error: {e}")
 
 def reset_audio_devices():
     """Reset audio devices to clear any stuck states"""
@@ -241,6 +259,13 @@ def _uploader_worker(config: Config, client: "S3Client"):
 
 def record_and_upload_session(config: Config, client: "S3Client", p: pyaudio.PyAudio):
     """Record for one session duration and upload"""
+    # Calculate optimal duration based on time remaining
+    remaining_duration = calculate_remaining_duration()
+    
+    if remaining_duration <= 0:
+        log_message("No time remaining for recording, skipping session")
+        return
+    
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     filename = f"recording_{timestamp}.wav"
     
@@ -249,7 +274,7 @@ def record_and_upload_session(config: Config, client: "S3Client", p: pyaudio.PyA
         f"Microphone config: rate={sample_rate}Hz, channels={channels}, chunk={chunk_size}, device={device_index}"
     )
 
-    if record_audio(RECORDING_DURATION, filename, sample_rate, channels, chunk_size, device_index, p):
+    if record_audio(remaining_duration, filename, sample_rate, channels, chunk_size, device_index, p):
         file_path = os.path.join(DIR_TEMP_RECORDINGS, filename)
         upload_queue.put((file_path, filename))
         log_message(f"Enqueued upload: {filename}")
@@ -279,7 +304,7 @@ def main():
     uploader_thread = threading.Thread(target=_uploader_worker, args=(config, client), daemon=True)
     uploader_thread.start()
     
-    log_message(f"Recording hours: {RECORDING_HOURS[0]}:00 - {RECORDING_HOURS[1]}:00")
+    log_message(f"Recording hours: {RECORDING_HOURS[0]} - {RECORDING_HOURS[1]}")
     log_message(f"Recording duration per session: {RECORDING_DURATION} seconds")
     
     try:
@@ -326,8 +351,7 @@ def main():
         except Exception as e:
             log_message(f"[ERROR] Shutdown error: {e}")
         finally:
-            # Always cleanup PyAudio
-            cleanup_pyaudio(p)
+            p.terminate()
             log_message("Shutdown completed")
 
 if __name__ == "__main__":
