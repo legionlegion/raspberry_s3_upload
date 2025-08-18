@@ -133,9 +133,24 @@ def _int_from_env(name: str, default: int) -> int:
 
 def resolve_input_device_index(p: pyaudio.PyAudio) -> int | None:
     try:
+        # First try to get default input device
         info = p.get_default_input_device_info()
-        return int(info["index"])
-    except Exception:
+        device_index = int(info["index"])
+        log_message(f"Default input device found: {info['name']} (index: {device_index})")
+        return device_index
+    except Exception as e:
+        log_message(f"Default input device not found: {e}")
+        
+        # Fallback: search for any input device
+        try:
+            for i in range(p.get_device_count()):
+                dev_info = p.get_device_info_by_index(i)
+                if dev_info['maxInputChannels'] > 0:
+                    log_message(f"Found input device: {dev_info['name']} (index: {i})")
+                    return i
+        except Exception as e2:
+            log_message(f"Failed to find any input device: {e2}")
+        
         return None
 
 def get_audio_settings(p: pyaudio.PyAudio) -> tuple[int, int, int, int | None]:
@@ -170,11 +185,37 @@ def reset_audio_devices():
     """Reset audio devices to clear any stuck states"""
     try:
         log_message("Resetting audio devices...")
+        
         # Force close any existing PyAudio instances
         import subprocess
         subprocess.run(["pkill", "-f", "python.*pyaudio"], capture_output=True)
         time.sleep(1)  # Give time for cleanup
+        
+        # Reset USB audio devices (more thorough approach)
+        try:
+            # Unload and reload USB audio modules
+            subprocess.run(["sudo", "modprobe", "-r", "snd-usb-audio"], capture_output=True)
+            time.sleep(2)
+            subprocess.run(["sudo", "modprobe", "snd-usb-audio"], capture_output=True)
+            time.sleep(2)
+            log_message("USB audio modules reloaded")
+        except Exception as e:
+            log_message(f"[WARN] USB module reload failed: {e}")
+        
+        # # Alternative: Reset specific USB device if known
+        # try:
+        #     # Find USB audio devices
+        #     result = subprocess.run(["lsusb"], capture_output=True, text=True)
+        #     if "Yeti" in result.stdout or "Blue" in result.stdout:
+        #         log_message("USB microphone detected, attempting device reset...")
+        #         # Reset USB device (requires udev rules or specific device path)
+        #         subprocess.run(["sudo", "usbreset"], capture_output=True)
+        #         time.sleep(3)
+        # except Exception as e:
+        #     log_message(f"[WARN] USB device reset failed: {e}")
+        
         log_message("Audio devices reset completed")
+        
     except Exception as e:
         log_message(f"[WARN] Audio device reset error: {e}")
 
