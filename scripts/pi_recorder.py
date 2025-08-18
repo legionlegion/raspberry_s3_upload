@@ -90,6 +90,15 @@ def is_recording_time() -> bool:
     start_time = dt_time(start_hour, start_minute)
     end_time = dt_time(end_hour, end_minute)
     
+    # Add a 1-second buffer to prevent rapid looping near end time
+    # If we're within 1 second of the end time, consider it outside recording hours
+    now_seconds = now.hour * 3600 + now.minute * 60 + now.second
+    end_seconds = end_time.hour * 3600 + end_time.minute * 60 + end_time.second
+    
+    # If we're within 1 second of end time, return False
+    if end_seconds - now_seconds <= 5:
+        return False
+    
     return start_time <= now <= end_time
 
 def calculate_remaining_duration() -> int:
@@ -308,24 +317,18 @@ def main():
     log_message(f"Recording duration per session: {RECORDING_DURATION} seconds")
     
     try:
-        while True:
+        while is_recording_time():
             try:
-                if is_recording_time():
-                    log_message("Starting recording session...")
-                    record_and_upload_session(config, client, p)
-                    
-                else:
-                    # Outside recording hours
-                    log_message("Outside recording hours, sleeping...")
-                    time.sleep(60)  # Wait before retrying
-                    
+                log_message("Starting recording session...")
+                record_and_upload_session(config, client, p)
+                
+            except Exception as e:
+                log_message("[ERROR] Unexpected error")
+                
             except KeyboardInterrupt:
                 log_message("Recording stopped by user")
                 break
-            except Exception as e:
-                log_message(f"[ERROR] Unexpected error: {e}")
-                time.sleep(60)  # Wait before retrying
-    
+            
     # Graceful shutdown
     finally:
         try:
