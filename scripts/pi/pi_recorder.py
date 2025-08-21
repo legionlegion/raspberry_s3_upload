@@ -32,8 +32,8 @@ FORMAT = pyaudio.paInt16
 
 # Directories
 DIR_SCRIPT = os.path.dirname(os.path.realpath(__file__))
-DIR_LOGGING = os.path.join(DIR_SCRIPT, "..", "logs")
-DIR_TEMP_RECORDINGS = os.path.join(DIR_SCRIPT, "..", "temp_recordings")
+DIR_LOGGING = os.path.join(DIR_SCRIPT, "..", "..", "logs")
+DIR_TEMP_RECORDINGS = os.path.join(DIR_SCRIPT, "..", "..", "temp_recordings")
 
 class Config(TypedDict):
     AWS_ACCESS_KEY_ID: str
@@ -261,25 +261,49 @@ def record_audio(duration: int, output_filename: str, sample_rate: int, channels
                 log_message(f"[WARN] Stream cleanup error: {e}")
 
 def upload_to_s3(client: "S3Client", config: Config, file_path: str, file_name: str):
-    """Upload WAV file to S3"""
-    try:
-        created_at = datetime.now().isoformat()
-        s3_key = f"{config['S3_OBJECT_KEY_PREFIX']}{created_at}/{file_name}"
-        
-        log_message(f"Uploading {file_name} to S3...")
-        client.upload_file(
-            Filename=file_path,
-            Bucket=config['S3_BUCKET_NAME'],
-            Key=s3_key
-        )
-        log_message(f"File {file_name} uploaded successfully!")
-        
-        # Clean up local file after successful upload
-        os.remove(file_path)
-        log_message(f"Local file {file_name} removed")
-        
-    except Exception as e:
-        log_message(f"[ERROR] Upload failed for {file_name}: {e}")
+    """Upload WAV file to S3 with timeout and retry logic"""
+    max_retries = 1
+    timeout_seconds = 30
+    
+    for attempt in range(max_retries):
+        try:
+            created_at = datetime.now().isoformat()
+            s3_key = f"{config['S3_OBJECT_KEY_PREFIX']}{created_at}/{file_name}"
+            
+            log_message(f"Uploading {file_name} to S3... (attempt {attempt + 1}/{max_retries})")
+            
+            # Create a new client with timeout for this upload
+            upload_client = boto3.client(
+                's3',
+                aws_access_key_id=config['AWS_ACCESS_KEY_ID'],
+                aws_secret_access_key=config["AWS_SECRET_ACCESS_KEY"],
+                config=boto3.session.Config(
+                    connect_timeout=timeout_seconds,
+                    read_timeout=timeout_seconds
+                )
+            )
+            
+            upload_client.upload_file(
+                Filename=file_path,
+                Bucket=config['S3_BUCKET_NAME'],
+                Key=s3_key
+            )
+            log_message(f"File {file_name} uploaded successfully!")
+            
+            # Clean up local file after successful upload
+            os.remove(file_path)
+            log_message(f"Local file {file_name} removed")
+            return True  # Success
+            
+        except Exception as e:
+            log_message(f"[ERROR] Upload failed for {file_name} (attempt {attempt + 1}/{max_retries}): {e}")
+            if attempt < max_retries:
+                wait_time = (attempt + 1) * 5  # Exponential backoff: 5s, 10s, 15s
+                log_message(f"Retrying in {wait_time} seconds...")
+                time.sleep(wait_time)
+            else:
+                log_message(f"Upload failed permanently for {file_name} after {max_retries} attempts")
+                return False  # Permanent failure
 
 def _uploader_worker(config: Config, client: "S3Client"):
     while True:
@@ -289,7 +313,19 @@ def _uploader_worker(config: Config, client: "S3Client"):
             break
         file_path, file_name = item
         try:
-            upload_to_s3(client, config, file_path, file_name)
+            success = upload_to_s3(client, config, file_path, file_name)
+            if not success:
+                # If upload failed permanently, move file to a failed uploads directory
+                failed_dir = os.path.join(DIR_SCRIPT, "..", "failed_uploads")
+                os.makedirs(failed_dir, exist_ok=True)
+                failed_path = os.path.join(failed_dir, file_name)
+                try:
+                    os.rename(file_path, failed_path)
+                    log_message(f"Moved failed upload {file_name} to failed_uploads/")
+                except Exception as e:
+                    log_message(f"[ERROR] Could not move failed file {file_name}: {e}")
+        except Exception as e:
+            log_message(f"[ERROR] Upload worker error for {file_name}: {e}")
         finally:
             upload_queue.task_done()
 

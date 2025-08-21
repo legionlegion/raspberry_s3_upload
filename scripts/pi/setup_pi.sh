@@ -11,7 +11,7 @@ sudo apt update && sudo apt upgrade -y
 echo "Installing audio dependencies..."
 sudo apt install -y python3-pip python3-venv portaudio19-dev python3-pyaudio
 
-# Install ALSA utilities for audio device management
+# Install ALSA utilities for audio device management (used in reset_audio_devices function)
 echo "Installing ALSA utilities..."
 sudo apt install -y alsa-utils
 
@@ -26,13 +26,17 @@ pip install --upgrade pip
 pip install -r requirements-pi.txt
 
 # Create necessary directories
-echo "Creating directories..."
-mkdir -p ~/VVRS-client/logs
-mkdir -p ~/VVRS-client/temp_recordings
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(dirname "$(dirname "$SCRIPT_DIR")")"
+
+# Create directories relative to project root
+mkdir -p "$PROJECT_ROOT/logs"
+mkdir -p "$PROJECT_ROOT/temp_recordings"
+mkdir -p "$PROJECT_ROOT/failed_uploads"
 
 # Make the recorder script executable
 echo "Making recorder script executable..."
-chmod +x ~/VVRS-client/scripts/pi_recorder.py
+chmod +x scripts/pi_recorder.py
 
 # Test audio input
 echo "Testing audio input..."
@@ -51,5 +55,5 @@ echo "Setup complete!"
 echo ""
 echo "Next steps:"
 echo "1. Create a .env file with your AWS credentials"
-echo "2. Test the recorder: python3 ~/VVRS-client/scripts/pi_recorder.py"
+echo "2. Test the recorder: python3 scripts/pi_recorder.py"
 echo "3. Set up cron job for automatic startup"
