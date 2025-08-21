@@ -309,7 +309,7 @@ def _uploader_worker(config: Config, client: "S3Client"):
             success = upload_to_s3(client, config, file_path, file_name)
             if not success:
                 # If upload failed permanently, move file to a failed uploads directory
-                failed_dir = os.path.join(DIR_SCRIPT, "..", "failed_uploads")
+                failed_dir = os.path.join(DIR_SCRIPT, "..", "..","failed_uploads")
                 os.makedirs(failed_dir, exist_ok=True)
                 failed_path = os.path.join(failed_dir, file_name)
                 try:

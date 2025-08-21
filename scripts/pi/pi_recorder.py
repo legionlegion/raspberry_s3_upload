@@ -404,7 +404,7 @@ def main():
             log_message("Starting graceful shutdown...")
             
             # Upload any remaining files in temp_recordings
-            temp_dir = os.path.join(DIR_SCRIPT, "..", "temp_recordings")
+            temp_dir = os.path.join(DIR_SCRIPT, "..", "..", "temp_recordings")
             if os.path.exists(temp_dir):
                 for file_name in os.listdir(temp_dir):
                     if file_name.endswith('.wav'):

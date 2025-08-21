@@ -5,7 +5,7 @@ echo "Setting up cron job for Pi Audio Recorder..."
 
 # Get the current user's home directory
 HOME_DIR=$(eval echo ~$USER)
-SCRIPT_PATH="$HOME_DIR/raspberry_s3_upload/scripts/pi/pi_recorder.py"
+SCRIPT_PATH="$HOME_DIR/Desktop/raspberry_s3_upload/scripts/pi/pi_recorder.py"
 PYTHON_PATH="$HOME_DIR/pi_recorder_env/bin/python3"
 
 # Check if the script exists
