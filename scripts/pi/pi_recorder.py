@@ -9,15 +9,8 @@ import sys
 import time
 import wave
 import pyaudio
-import threading
-from queue import Queue
 from datetime import datetime, time as dt_time
-from typing import TYPE_CHECKING, TypedDict
-import boto3
-from dotenv import load_dotenv
-
-if TYPE_CHECKING:
-    from mypy_boto3_s3 import S3Client
+from typing import TypedDict
 
 # Configuration
 # RECORDING_HOURS = ("09:00", "18:00")  # 9 AM to 6 PM with minute precision
@@ -41,7 +34,7 @@ class Config(TypedDict):
     S3_BUCKET_NAME: str
     S3_OBJECT_KEY_PREFIX: str
 
-upload_queue: "Queue[tuple[str, str]]" = Queue()
+# upload_queue: "Queue[tuple[str, str]]" = Queue()  # Disabled for recording-only mode
 
 def log_message(message: str):
     """Log messages with timestamp to daily log file"""
@@ -58,25 +51,16 @@ def log_message(message: str):
     print(f"[{timestamp}] {message}")
 
 def get_config() -> Config:
-    """Load configuration from environment variables"""
-    load_dotenv()
-
+    """Load configuration from environment variables (disabled for recording-only mode)"""
+    # Since uploads are disabled, we don't need AWS config
     config: Config = {
-        'AWS_ACCESS_KEY_ID': "",
-        'AWS_SECRET_ACCESS_KEY': "",
-        'S3_BUCKET_NAME': "",
-        'S3_OBJECT_KEY_PREFIX': ""
+        'AWS_ACCESS_KEY_ID': "disabled",
+        'AWS_SECRET_ACCESS_KEY': "disabled", 
+        'S3_BUCKET_NAME': "disabled",
+        'S3_OBJECT_KEY_PREFIX': "disabled"
     }
     
-    for env_var in config.keys():
-        value = os.environ.get(env_var, None) 
-        print("Value: " + env_var + value)
-        if value is None:
-            log_message(f"Environment variable '{env_var}' not set! Exiting...")
-            sys.exit(1)
-        config[env_var] = value
-    
-    log_message(f"Configuration loaded. S3 Bucket: {config.get('S3_BUCKET_NAME')}")
+    log_message("Running in recording-only mode (uploads disabled)")
     return config
 
 def is_recording_time() -> bool:
@@ -329,7 +313,7 @@ def _uploader_worker(config: Config, client: "S3Client"):
         finally:
             upload_queue.task_done()
 
-def record_and_upload_session(config: Config, client: "S3Client", p: pyaudio.PyAudio):
+def record_and_upload_session(config: Config, p: pyaudio.PyAudio):
     """Record for one session duration and upload"""
     # Calculate optimal duration based on time remaining
     remaining_duration = calculate_remaining_duration()
@@ -354,8 +338,10 @@ def record_and_upload_session(config: Config, client: "S3Client", p: pyaudio.PyA
 
     if record_audio(remaining_duration, filename, sample_rate, channels, chunk_size, device_index, p):
         file_path = os.path.join(DIR_TEMP_RECORDINGS, filename)
-        upload_queue.put((file_path, filename))
-        log_message(f"Enqueued upload: {filename}")
+        # upload_queue.put((file_path, filename))
+        # log_message(f"Enqueued upload: {filename}")
+        log_message("Successfully recorded session")
+
     else:
         log_message("Recording session failed, skipping upload")
 
@@ -367,20 +353,9 @@ def main():
     reset_audio_devices()
     
     config = get_config()
-        
-    client: S3Client = boto3.client(
-        's3',
-        aws_access_key_id=config['AWS_ACCESS_KEY_ID'],
-        aws_secret_access_key=config["AWS_SECRET_ACCESS_KEY"]
-    )
     
     # Reuse one PyAudio instance for minimal gaps
     p = pyaudio.PyAudio()
-    
-    # Start background uploader if not deferring to exit
-    uploader_thread: threading.Thread | None = None
-    uploader_thread = threading.Thread(target=_uploader_worker, args=(config, client), daemon=True)
-    uploader_thread.start()
     
     log_message(f"Recording hours: {RECORDING_HOURS[0]} - {RECORDING_HOURS[1]}")
     log_message(f"Recording duration per session: {RECORDING_DURATION} seconds")
@@ -389,7 +364,7 @@ def main():
         while is_recording_time():
             try:
                 log_message("Starting recording session...")
-                record_and_upload_session(config, client, p)
+                record_and_upload_session(config, p)
                 
             except Exception as e:
                 log_message(f"[ERROR] Unexpected error: {e}")
@@ -404,21 +379,21 @@ def main():
             log_message("Starting graceful shutdown...")
             
             # Upload any remaining files in temp_recordings
-            temp_dir = os.path.join(DIR_SCRIPT, "..", "..", "temp_recordings")
-            if os.path.exists(temp_dir):
-                for file_name in os.listdir(temp_dir):
-                    if file_name.endswith('.wav'):
-                        log_message(f"Adding un-uploaded file: {file_name}")
-                        file_path = os.path.join(temp_dir, file_name)
-                        if os.path.isfile(file_path):
-                            upload_queue.put((file_path, file_name))
+            # temp_dir = os.path.join(DIR_SCRIPT, "..", "..", "temp_recordings")
+            # if os.path.exists(temp_dir):
+            #     for file_name in os.listdir(temp_dir):
+            #         if file_name.endswith('.wav'):
+            #             log_message(f"Adding un-uploaded file: {file_name}")
+            #             file_path = os.path.join(temp_dir, file_name)
+            #             if os.path.isfile(file_path):
+            #                 upload_queue.put((file_path, file_name))
 
-            log_message("Waiting for pending uploads to finish...")
-            upload_queue.join()
-            # Signal uploader thread to exit
-            upload_queue.put(None)
-            if uploader_thread is not None:
-                uploader_thread.join(timeout=5)
+            # log_message("Waiting for pending uploads to finish...")
+            # upload_queue.join()
+            # # Signal uploader thread to exit
+            # upload_queue.put(None)
+            # if uploader_thread is not None:
+            #     uploader_thread.join(timeout=5)
                 
         except Exception as e:
             log_message(f"[ERROR] Shutdown error: {e}")
